@@ -1,0 +1,78 @@
+name: privacy-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: privacy-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Build codex (x86_64 Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_BUILD_JOBS: "2"
+      # Keep the build inside a standard 4-core / 16 GB runner. The stock
+      # release profile peaks above the runner's memory and disk limits.
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_INCREMENTAL: "false"
+      RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Show runner resources
+        run: |
+          set -euo pipefail
+          nproc
+          free -h
+          df -h .
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('codex-rs/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Configure rusty_v8 artifact overrides
+        uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+
+      - name: Build codex
+        working-directory: codex-rs
+        run: cargo build --release -p codex-cli --bin codex
+
+      - name: Strip and checksum
+        run: |
+          set -euo pipefail
+          strip --strip-all codex-rs/target/release/codex
+          ls -lh codex-rs/target/release/codex
+          sha256sum codex-rs/target/release/codex | tee codex-rs/target/release/codex.sha256
+
+      - name: Upload codex binary
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: codex-linux-x86_64
+          path: |
+            codex-rs/target/release/codex
+            codex-rs/target/release/codex.sha256
+          if-no-files-found: error
+          compression-level: 0
