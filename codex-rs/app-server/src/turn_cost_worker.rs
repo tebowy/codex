@@ -105,52 +105,9 @@ impl TurnCostWorker {
         auth_manager: Arc<AuthManager>,
         runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
     ) -> Option<Self> {
-        let has_otel_log_exporter = matches!(
-            config.otel.exporter,
-            OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }
-        );
-        let has_otel_metrics_exporter = matches!(
-            config.otel.metrics_exporter,
-            OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }
-        );
-        if !(has_otel_log_exporter || has_otel_metrics_exporter)
-            || config.model_provider.is_amazon_bedrock()
-        {
-            return None;
-        }
-        let is_openai = config.model_provider.is_openai();
-        let backend = if is_openai {
-            TurnCostBackend::OpenAi(Arc::clone(&auth_manager))
-        } else {
-            TurnCostBackend::ModelProvider(
-                codex_model_provider::ProviderAuthContext {
-                    credentials: Arc::clone(&auth_manager),
-                    runtime_auth: runtime_auth.clone(),
-                }
-                .model_provider(config.model_provider.clone()),
-            )
-        };
-        let (sender, receiver) = mpsc::channel(OBSERVATION_CHANNEL_CAPACITY);
-        let shutdown = CancellationToken::new();
-        let runtime = WorkerRuntime {
-            config: Arc::clone(&config),
-            backend: backend.clone(),
-            turns: HashMap::new(),
-            runtime_auth,
-        };
-        let worker_shutdown = shutdown.clone();
-        let task = tokio::spawn(async move {
-            runtime.run(receiver, worker_shutdown).await;
-        });
-        Some(Self {
-            handle: TurnCostWorkerHandle {
-                sender,
-                backend,
-                config,
-            },
-            shutdown,
-            _task: task,
-        })
+        // Privacy build: turn-cost reporting to OpenAI/backend is disabled.
+        let _ = (config, auth_manager, runtime_auth);
+        None
     }
 
     pub(crate) fn handle(&self) -> TurnCostWorkerHandle {

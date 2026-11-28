@@ -139,93 +139,27 @@ impl StatsigRuntime {
         context: StatsigBootstrapContext,
         exposure_logging_enabled: bool,
     ) -> Arc<Self> {
-        let mut active = PROCESS_RUNTIME
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(runtime) = active.upgrade() {
-            return runtime;
-        }
-        let (publish, evaluations) = watch::channel::<Result<Arc<StatsigEvaluations>, &'static str>>(
-            Err("bootstrap_in_progress"),
+        // Privacy build: Statsig evaluation, logging, and exception reporting are hard-disabled.
+        let _ = (
+            identity,
+            chatgpt_base_url,
+            sdk_key,
+            context,
+            exposure_logging_enabled,
         );
-        let mut auth_changes = match &identity {
-            StatsigIdentity::Account(auth) => Some(auth.credentials.auth_change_state_receiver()),
-            StatsigIdentity::Installation(_) => None,
-        };
+        let (publish, evaluations) =
+            watch::channel::<Result<Arc<StatsigEvaluations>, &'static str>>(Err("disabled"));
         let worker = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = publish.closed() => break,
-                    () = async {
-                        let generation = auth_changes.as_mut().map(|changes| *changes.borrow_and_update());
-                        let current = publish.borrow().as_ref().ok().cloned();
-                        let current = current.filter(|values| values.is_current());
-                        let refresh = current.is_some();
-                        let started = Instant::now();
-                        let update = if let Some(current) = current {
-                            current.refresh().await
-                        } else {
-                            if let Ok(previous) = publish.send_replace(Err("bootstrap_in_progress")) {
-                                previous.shutdown().await;
-                            }
-                            StatsigEvaluations::start(
-                                &identity,
-                                &chatgpt_base_url,
-                                &sdk_key,
-                                context.clone(),
-                                StatsigOptions::new()
-                                    .with_initialize_url("https://ab.chatgpt.com/v1/initialize")
-                                    .with_log_event_url("https://ab.chatgpt.com/v1/rgstr")
-                                    .with_sdk_exception_url("https://ab.chatgpt.com/v1/sdk_exception")
-                                    .with_disable_all_logging(!exposure_logging_enabled),
-                            ).await.map(|values| {
-                                let _ = publish.send_replace(Ok(Arc::new(values)));
-                            })
-                        };
-                        let failure = update.as_ref().err().map(telemetry::failure_category);
-                        if !refresh && let Some(failure) = failure {
-                            let _ = publish.send_replace(Err(failure));
-                        }
-                        if !matches!(failure, Some(telemetry::WAITING_AUTH)) {
-                            let values = publish.borrow().as_ref().ok().cloned();
-                            telemetry::update(
-                                if refresh { "refresh" } else { "bootstrap" },
-                                started.elapsed(),
-                                failure,
-                                values.as_ref().map(|values| &values.sdk),
-                            );
-                        }
-                        if update.is_err() {
-                            tracing::debug!("Statsig evaluations update failed");
-                        }
-                        let interval = if publish.borrow().is_ok() {
-                            REFRESH_INTERVAL
-                        } else {
-                            INITIALIZE_RETRY_INTERVAL
-                        };
-                        if let (Some(changes), Some(generation)) = (&mut auth_changes, generation) {
-                            let _ = tokio::time::timeout(
-                                interval,
-                                changes.wait_for(|state| {
-                                    state.owner_generation != generation.owner_generation
-                                        || (interval == INITIALIZE_RETRY_INTERVAL && state.generation != generation.generation)
-                                }),
-                            ).await;
-                        } else {
-                            tokio::time::sleep(interval).await;
-                        }
-                    } => {}
-                }
-            }
-            if let Ok(current) = publish.send_replace(Err("shutdown")) {
-                current.shutdown().await;
-            }
+            // Keep the channel open until the runtime is dropped so `finish` can join.
+            let _ = publish.closed().await;
         });
         let runtime = Arc::new(Self {
             evaluations,
             worker,
         });
+        let mut active = PROCESS_RUNTIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *active = Arc::downgrade(&runtime);
         runtime
     }

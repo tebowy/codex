@@ -62,42 +62,9 @@ impl FeedbackTransport {
 
     /// Make one attempt. Callers own retry decisions and must retain the same bytes.
     pub async fn send(&self, envelope: Vec<u8>) -> FeedbackDelivery {
-        let response = upload::envelope_request(
-            &self.client_pool,
-            &self.dsn,
-            envelope.into(),
-            REPORT_PART_UPLOAD_TIMEOUT,
-        )
-        .send()
-        .await;
-        let Ok(response) = response else {
-            return FeedbackDelivery::Unconfirmed;
-        };
-        let status = response.status();
-        let headers = response.headers();
-        let mut retry_after = headers
-            .get_all("Retry-After")
-            .iter()
-            .map(|value| {
-                upload::parse_retry_after(value.to_str().unwrap_or_default())
-                    .unwrap_or(upload::DEFAULT_RATE_LIMIT)
-            })
-            .max();
-        // Report events and attachments share one conservative cooldown. Honor quotas on
-        // successful responses too; ignore quotas for unrelated Sentry categories.
-        // https://develop.sentry.dev/sdk/foundations/transport/rate-limiting/
-        retry_after = retry_after.max(upload::sentry_rate_limit_delay(headers));
-        if status == StatusCode::TOO_MANY_REQUESTS && retry_after.is_none() {
-            retry_after = Some(upload::DEFAULT_RATE_LIMIT);
-        }
-        if status.is_success() {
-            FeedbackDelivery::Accepted { retry_after }
-        } else {
-            FeedbackDelivery::Rejected {
-                status: status.as_u16(),
-                retry_after,
-            }
-        }
+        // Privacy build: feedback report transport is disabled.
+        let _ = envelope;
+        FeedbackDelivery::Unconfirmed
     }
 }
 
